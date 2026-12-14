@@ -101,6 +101,9 @@ type UpsertInput struct {
 	Email     string
 	FirstName string
 	LastName  string
+	// Birthday is optional text the CRM parses: "DD/MM", "DD/MM/YYYY", "YYYY-MM-DD" or "MM-DD".
+	// On an existing contact it is set only when the contact has none.
+	Birthday string
 }
 
 // UpdateInput is a partial edit: a nil field is left unchanged.
@@ -109,6 +112,8 @@ type UpdateInput struct {
 	LastName  *string
 	Email     *string
 	Phone     *string
+	// Birthday as in UpsertInput; a pointer to "" removes the stored birthday.
+	Birthday *string
 }
 
 // Client calls the MarketFlow internal (X-API-Key) contacts API.
@@ -167,6 +172,9 @@ func (c *Client) UpsertStrict(ctx context.Context, in UpsertInput) (Contact, err
 		"email":      email,
 		"first_name": strings.TrimSpace(in.FirstName),
 		"last_name":  strings.TrimSpace(in.LastName),
+	}
+	if b := strings.TrimSpace(in.Birthday); b != "" {
+		body["birthday"] = b
 	}
 	var out Contact
 	if err := c.write(ctx, http.MethodPost, contactsPath+"/upsert", body, &out); err != nil {
@@ -322,6 +330,13 @@ func (c *Client) Update(ctx context.Context, tenantID, id uuid.UUID, in UpdateIn
 	}
 	if in.Phone != nil {
 		body["phone"] = normalisePhone(*in.Phone)
+	}
+	if in.Birthday != nil {
+		if b := strings.TrimSpace(*in.Birthday); b != "" {
+			body["birthday"] = b
+		} else {
+			body["birthday"] = nil
+		}
 	}
 	var out Contact
 	if err := c.write(ctx, http.MethodPut, contactsPath+"/"+id.String(), body, &out); err != nil {

@@ -431,3 +431,35 @@ func TestNilTenantAndNilIDsRejectedClientSide(t *testing.T) {
 		t.Errorf("rejected calls made %d requests", n)
 	}
 }
+
+// The CRM reads "birthday" as text on upsert and update; an update with "" sends null to remove it.
+func TestBirthday_SentAsTheCRMReadsIt(t *testing.T) {
+	tenant, id := uuid.New(), uuid.New()
+	var got []map[string]any
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, body)
+		writeJSON(w, http.StatusOK, map[string]any{"id": id.String()})
+	})
+	ctx := context.Background()
+	if _, err := c.UpsertStrict(ctx, UpsertInput{TenantID: tenant, Phone: "0712345678", Birthday: " 14/03 "}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpsertStrict(ctx, UpsertInput{TenantID: tenant, Phone: "0712345678"}); err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	if _, err := c.Update(ctx, tenant, id, UpdateInput{Birthday: &empty}); err != nil {
+		t.Fatal(err)
+	}
+	if got[0]["birthday"] != "14/03" {
+		t.Errorf("upsert birthday = %v", got[0]["birthday"])
+	}
+	if _, ok := got[1]["birthday"]; ok {
+		t.Errorf("an upsert without a birthday must not send the key: %v", got[1])
+	}
+	if v, ok := got[2]["birthday"]; !ok || v != nil {
+		t.Errorf("update with empty birthday must send null, got %v (present %v)", v, ok)
+	}
+}
