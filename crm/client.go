@@ -104,6 +104,54 @@ type UpsertInput struct {
 	// Birthday is optional text the CRM parses: "DD/MM", "DD/MM/YYYY", "YYYY-MM-DD" or "MM-DD".
 	// On an existing contact it is set only when the contact has none.
 	Birthday string
+	// Consent, when set, records that the person accepted the business's terms and privacy
+	// policy at this sync point and turns on their email and SMS/WhatsApp subscriptions. The CRM
+	// never switches a channel back on for someone who opted out of it. nil leaves consent and
+	// subscriptions as they are.
+	Consent *Consent
+}
+
+// Consent is the terms acceptance a service passes on to the CRM contact.
+type Consent struct {
+	// Source names the sync point, a short lower-case name ("pos", "treasury_payment"). The CRM
+	// stores consent_source "<source>_consent".
+	Source      string
+	TermsURL    string
+	PrivacyURL  string
+	PolicyOwner string // "tenant" or "codevertex"
+	Version     string
+	AcceptedAt  time.Time // zero means now
+	// Marketing turns on the email and SMS/WhatsApp subscriptions. false records the terms only.
+	Marketing bool
+}
+
+// apply adds the consent fields to an upsert body (the CRM keeps metadata values to 200
+// characters and 10 keys).
+func (c *Consent) apply(body map[string]any) {
+	if c == nil {
+		return
+	}
+	at := c.AcceptedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	src := strings.ToLower(strings.TrimSpace(c.Source))
+	meta := map[string]string{"terms_accepted_at": at.UTC().Format(time.RFC3339)}
+	if src != "" {
+		meta["terms_source"] = src
+		body["source"] = src
+	}
+	for k, v := range map[string]string{"terms_url": c.TermsURL, "privacy_url": c.PrivacyURL, "terms_policy_owner": c.PolicyOwner, "terms_version": c.Version} {
+		if v = strings.TrimSpace(v); v != "" && len(v) <= 200 {
+			meta[k] = v
+		}
+	}
+	body["metadata"] = meta
+	if c.Marketing {
+		body["subscribed_email"] = true
+		body["subscribed_sms"] = true
+		body["consent_at"] = at.UTC().Format(time.RFC3339)
+	}
 }
 
 // UpdateInput is a partial edit: a nil field is left unchanged.
@@ -166,7 +214,7 @@ func (c *Client) UpsertStrict(ctx context.Context, in UpsertInput) (Contact, err
 	if email == "" && phone == "" {
 		return Contact{}, ErrNoIdentifier
 	}
-	body := map[string]string{
+	body := map[string]any{
 		"tenant_id":  in.TenantID.String(),
 		"phone":      phone,
 		"email":      email,
@@ -176,6 +224,7 @@ func (c *Client) UpsertStrict(ctx context.Context, in UpsertInput) (Contact, err
 	if b := strings.TrimSpace(in.Birthday); b != "" {
 		body["birthday"] = b
 	}
+	in.Consent.apply(body)
 	var out Contact
 	if err := c.write(ctx, http.MethodPost, contactsPath+"/upsert", body, &out); err != nil {
 		return Contact{}, err

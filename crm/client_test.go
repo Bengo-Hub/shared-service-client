@@ -463,3 +463,43 @@ func TestBirthday_SentAsTheCRMReadsIt(t *testing.T) {
 		t.Errorf("update with empty birthday must send null, got %v (present %v)", v, ok)
 	}
 }
+
+// Consent goes to the CRM as the terms record in metadata and, with Marketing, both
+// subscriptions on; without Consent none of these keys are sent.
+func TestConsent_SentAsTheCRMReadsIt(t *testing.T) {
+	tenant, id := uuid.New(), uuid.New()
+	var got []map[string]any
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		got = append(got, body)
+		writeJSON(w, http.StatusOK, map[string]any{"id": id.String()})
+	})
+	ctx := context.Background()
+	at := time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)
+	consent := &Consent{Source: "POS", TermsURL: "https://shop.example/terms", PolicyOwner: "tenant", AcceptedAt: at, Marketing: true}
+	if _, err := c.UpsertStrict(ctx, UpsertInput{TenantID: tenant, Phone: "0712345678", Consent: consent}); err != nil {
+		t.Fatal(err)
+	}
+	termsOnly := &Consent{Source: "pos", AcceptedAt: at}
+	if _, err := c.UpsertStrict(ctx, UpsertInput{TenantID: tenant, Phone: "0712345678", Consent: termsOnly}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpsertStrict(ctx, UpsertInput{TenantID: tenant, Phone: "0712345678"}); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := got[0]["metadata"].(map[string]any)
+	if got[0]["source"] != "pos" || got[0]["subscribed_email"] != true || got[0]["subscribed_sms"] != true ||
+		got[0]["consent_at"] != "2026-12-14T09:30:00Z" || meta["terms_accepted_at"] != "2026-12-14T09:30:00Z" ||
+		meta["terms_url"] != "https://shop.example/terms" || meta["terms_policy_owner"] != "tenant" {
+		t.Fatalf("with marketing: %v", got[0])
+	}
+	if _, ok := got[1]["subscribed_email"]; ok || got[1]["metadata"] == nil {
+		t.Fatalf("terms only must not subscribe: %v", got[1])
+	}
+	for _, k := range []string{"source", "metadata", "subscribed_email", "subscribed_sms", "consent_at"} {
+		if _, ok := got[2][k]; ok {
+			t.Fatalf("no consent must send no %s: %v", k, got[2])
+		}
+	}
+}
